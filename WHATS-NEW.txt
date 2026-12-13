@@ -1,7 +1,8 @@
 What's new
 
 1.2.11
-I keep one material when a locked Poiyomi copy and an unlocked copy are the same material. You don't get a second file with 1 on the name just because one of them is locked. Two materials that are actually different still each get their own copy. Organize into a fresh folder. A folder from an earlier organize still has those extra files.
+Fixed materials copying twice when one of them is locked. If it's the same material, you get one file. Before, you'd get a second one with a 1 stuck on the name. If the two materials are actually different, you still get both.
+Use a new folder. The organize you already did still has the extras.
 
 1.2.10
 I make one new file of each original your avatar uses, and the new files only point at each other. The new prefab and scene use those new materials, and each new material uses the new textures. That still holds after the Poiyomi lock, and when you organize again from an earlier result.
