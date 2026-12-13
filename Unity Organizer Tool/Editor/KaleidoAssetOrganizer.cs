@@ -22,7 +22,7 @@ namespace KaleidoVR.EditorTools
     public class KaleidoAssetOrganizer : EditorWindow
     {
         // Each digit rolls 0-9. After 1.0.9 comes 1.1.0; after 1.9.9 comes 2.0.0.
-        public static readonly string VERSION = "1.2.11";
+        public static readonly string VERSION = "1.2.12";
         public static string ReleaseName { get { return "Asset Organizer " + VERSION; } }
         public const string LOGO_FILE_NAME = "Kali_Logo.png";
         public const string FALLBACK_ICON_PATH = "Assets/KaleidoVR/Editor/Icons/Kali_Logo.png";
@@ -5897,6 +5897,7 @@ namespace KaleidoVR.EditorTools
 
                 CopyRemappedAnimLayerArray(src, dst, "baseAnimationLayers", copiedAssetsMap);
                 CopyRemappedAnimLayerArray(src, dst, "specialAnimationLayers", copiedAssetsMap);
+                CopyFaceTrackingFromOriginal(src, dst, originalDesc.gameObject, descriptor.gameObject, copiedAssetsMap);
 
                 dst.ApplyModifiedPropertiesWithoutUndo();
             }
@@ -5953,6 +5954,202 @@ namespace KaleidoVR.EditorTools
             SerializedProperty dstProp = dst.FindPropertyRelative(name);
             if (srcProp == null || dstProp == null) return;
             dstProp.objectReferenceValue = RemapReferencedObject(srcProp.objectReferenceValue, copiedAssetsMap);
+        }
+
+        // Checked against VRChat Avatars SDK 3.11.0-beta.3.
+        // Face Tracking on VRCAvatarDescriptor was added in 3.10.6. These property names are unchanged through 3.11.0-beta.3.
+        // If a later SDK adds or renames fields in that block, update this list.
+        private static void CopyFaceTrackingFromOriginal(SerializedObject src, SerializedObject dst, GameObject originalRoot, GameObject organizedRoot, Dictionary<string, string> copiedAssetsMap)
+        {
+            string[] properties =
+            {
+                "enableFaceTracking",
+                "useAllTrackingKeys",
+                "visemeDampenMode",
+                "visemeDampenAmount",
+                "faceTrackingMeshes",
+                "faceTrackingBlendshapesSetList",
+                "faceTrackingParameterBehaviors"
+            };
+
+            foreach (string propertyName in properties)
+            {
+                CopyRemappedProperty(src.FindProperty(propertyName), dst.FindProperty(propertyName), originalRoot, organizedRoot, copiedAssetsMap);
+            }
+        }
+
+        private static void CopyRemappedProperty(SerializedProperty src, SerializedProperty dst, GameObject originalRoot, GameObject organizedRoot, Dictionary<string, string> copiedAssetsMap)
+        {
+            if (src == null || dst == null) return;
+
+            if (src.isArray && src.propertyType != SerializedPropertyType.String)
+            {
+                dst.arraySize = src.arraySize;
+                for (int i = 0; i < src.arraySize; i++)
+                {
+                    CopyRemappedProperty(src.GetArrayElementAtIndex(i), dst.GetArrayElementAtIndex(i), originalRoot, organizedRoot, copiedAssetsMap);
+                }
+                return;
+            }
+
+            switch (src.propertyType)
+            {
+                case SerializedPropertyType.Integer:
+                case SerializedPropertyType.LayerMask:
+                case SerializedPropertyType.Enum:
+                case SerializedPropertyType.Character:
+                    dst.intValue = src.intValue;
+                    break;
+                case SerializedPropertyType.Boolean:
+                    dst.boolValue = src.boolValue;
+                    break;
+                case SerializedPropertyType.Float:
+                    dst.floatValue = src.floatValue;
+                    break;
+                case SerializedPropertyType.String:
+                    dst.stringValue = src.stringValue;
+                    break;
+                case SerializedPropertyType.Color:
+                    dst.colorValue = src.colorValue;
+                    break;
+                case SerializedPropertyType.Vector2:
+                    dst.vector2Value = src.vector2Value;
+                    break;
+                case SerializedPropertyType.Vector3:
+                    dst.vector3Value = src.vector3Value;
+                    break;
+                case SerializedPropertyType.Vector4:
+                    dst.vector4Value = src.vector4Value;
+                    break;
+                case SerializedPropertyType.Quaternion:
+                    dst.quaternionValue = src.quaternionValue;
+                    break;
+                case SerializedPropertyType.Rect:
+                    dst.rectValue = src.rectValue;
+                    break;
+                case SerializedPropertyType.Bounds:
+                    dst.boundsValue = src.boundsValue;
+                    break;
+                case SerializedPropertyType.AnimationCurve:
+                    dst.animationCurveValue = src.animationCurveValue;
+                    break;
+                case SerializedPropertyType.ObjectReference:
+                    dst.objectReferenceValue = RetargetDescriptorReference(src.objectReferenceValue, originalRoot, organizedRoot, copiedAssetsMap);
+                    break;
+                default:
+                    CopyRemappedPropertyChildren(src, dst, originalRoot, organizedRoot, copiedAssetsMap);
+                    break;
+            }
+        }
+
+        private static void CopyRemappedPropertyChildren(SerializedProperty src, SerializedProperty dst, GameObject originalRoot, GameObject organizedRoot, Dictionary<string, string> copiedAssetsMap)
+        {
+            SerializedProperty srcChild = src.Copy();
+            SerializedProperty end = src.GetEndProperty();
+            if (!srcChild.Next(true)) return;
+
+            do
+            {
+                if (SerializedProperty.EqualContents(srcChild, end)) break;
+                SerializedProperty dstChild = dst.FindPropertyRelative(srcChild.name);
+                if (dstChild != null)
+                {
+                    CopyRemappedProperty(srcChild, dstChild, originalRoot, organizedRoot, copiedAssetsMap);
+                }
+            }
+            while (srcChild.Next(false));
+        }
+
+        private static UnityEngine.Object RetargetDescriptorReference(UnityEngine.Object original, GameObject originalRoot, GameObject organizedRoot, Dictionary<string, string> copiedAssetsMap)
+        {
+            if (original == null) return null;
+
+            UnityEngine.Object onClone = RetargetObjectOntoClone(original, originalRoot, organizedRoot);
+            if (onClone != null) return onClone;
+
+            GameObject sourceObject = original as GameObject;
+            Component sourceComponent = original as Component;
+            if (sourceComponent != null) sourceObject = sourceComponent.gameObject;
+            if (sourceObject != null && originalRoot != null && (sourceObject == originalRoot || sourceObject.transform.IsChildOf(originalRoot.transform)))
+            {
+                return null;
+            }
+
+            return RemapReferencedObject(original, copiedAssetsMap);
+        }
+
+        private static UnityEngine.Object RetargetObjectOntoClone(UnityEngine.Object original, GameObject originalRoot, GameObject organizedRoot)
+        {
+            if (original == null || originalRoot == null || organizedRoot == null) return null;
+
+            Component sourceComponent = original as Component;
+            GameObject sourceObject = original as GameObject;
+            if (sourceComponent != null) sourceObject = sourceComponent.gameObject;
+            if (sourceObject == null) return null;
+
+            GameObject located = sourceObject;
+            bool locatedIsInstance = located == originalRoot || located.transform.IsChildOf(originalRoot.transform);
+            if (!locatedIsInstance)
+            {
+                located = FindHierarchyMatchForAssetObject(originalRoot, sourceObject, sourceComponent);
+                if (located == null) return null;
+            }
+
+            string path = TryRelativeHierarchyPath(originalRoot, located);
+            if (path == null) return null;
+            Transform match = FindChildByPath(organizedRoot.transform, path);
+            if (match == null) return null;
+            if (sourceComponent == null) return match.gameObject;
+
+            Type componentType = sourceComponent.GetType();
+            if (!locatedIsInstance) return match.GetComponent(componentType);
+
+            Component[] sourceComponents = located.GetComponents(componentType);
+            int index = 0;
+            for (int i = 0; i < sourceComponents.Length; i++)
+            {
+                if (sourceComponents[i] == sourceComponent)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            Component[] matchComponents = match.GetComponents(componentType);
+            if (index < 0 || index >= matchComponents.Length) return null;
+            return matchComponents[index];
+        }
+
+        private static GameObject FindHierarchyMatchForAssetObject(GameObject root, GameObject assetObject, Component assetComponent)
+        {
+            if (root == null || assetObject == null) return null;
+
+            if (assetComponent != null)
+            {
+                Component[] candidates = root.GetComponentsInChildren(assetComponent.GetType(), true);
+                if (candidates != null)
+                {
+                    foreach (Component candidate in candidates)
+                    {
+                        if (candidate == null) continue;
+                        UnityEngine.Object source = PrefabUtility.GetCorrespondingObjectFromSource(candidate);
+                        UnityEngine.Object originalSource = PrefabUtility.GetCorrespondingObjectFromOriginalSource(candidate);
+                        if (source == assetComponent || originalSource == assetComponent) return candidate.gameObject;
+                    }
+                }
+            }
+
+            GameObject assetRoot = assetObject.transform.root != null ? assetObject.transform.root.gameObject : assetObject;
+            string path = TryRelativeHierarchyPath(assetRoot, assetObject);
+            if (path == null) return null;
+
+            Transform found = FindChildByPath(root.transform, path);
+            if (found != null) return found.gameObject;
+
+            int slash = path.IndexOf('/');
+            if (slash < 0) return null;
+            found = FindChildByPath(root.transform, path.Substring(slash + 1));
+            return found != null ? found.gameObject : null;
         }
 
         private static void LinkDescriptorFromTransferredAssets(Component descriptor, Dictionary<string, string> copiedAssetsMap)

@@ -1,5 +1,9 @@
 What's new
 
+1.2.12
+Fixed Face Tracking coming over empty after Organize. The new avatar keeps the meshes and mappings you already set on the original.
+Organize that avatar again.
+
 1.2.11
 Fixed materials copying twice when one of them is locked. If it's the same material, you get one file. Before, you'd get a second one with a 1 stuck on the name. If the two materials are actually different, you still get both.
 Use a new folder. The organize you already did still has the extras.
