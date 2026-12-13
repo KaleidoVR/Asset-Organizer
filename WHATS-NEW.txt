@@ -1,5 +1,8 @@
 What's new
 
+1.2.11
+I keep one material when a locked Poiyomi copy and an unlocked copy are the same material. You don't get a second file with 1 on the name just because one of them is locked. Two materials that are actually different still each get their own copy. Organize into a fresh folder. A folder from an earlier organize still has those extra files.
+
 1.2.10
 I make one new file of each original your avatar uses, and the new files only point at each other. The new prefab and scene use those new materials, and each new material uses the new textures. That still holds after the Poiyomi lock, and when you organize again from an earlier result.
 I leave out materials your FBX import points at that the avatar never uses. If two files are the same file and one has a 1 or 2 added to the name, they share one new file without the number. Two different files with the same name each get their own copy, so Foreskin Front 0 and Foreskin Front 100 stay apart. If a controller uses clips from inside an FBX, I copy that FBX too.

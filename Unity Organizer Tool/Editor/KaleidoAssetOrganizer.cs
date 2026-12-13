@@ -22,7 +22,7 @@ namespace KaleidoVR.EditorTools
     public class KaleidoAssetOrganizer : EditorWindow
     {
         // Each digit rolls 0-9. After 1.0.9 comes 1.1.0; after 1.9.9 comes 2.0.0.
-        public static readonly string VERSION = "1.2.10";
+        public static readonly string VERSION = "1.2.11";
         public static string ReleaseName { get { return "Asset Organizer " + VERSION; } }
         public const string LOGO_FILE_NAME = "Kali_Logo.png";
         public const string FALLBACK_ICON_PATH = "Assets/KaleidoVR/Editor/Icons/Kali_Logo.png";
@@ -1781,6 +1781,8 @@ namespace KaleidoVR.EditorTools
                     if (IsYamlAsset(bytes))
                     {
                         string text = System.Text.Encoding.UTF8.GetString(bytes);
+                        if (path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase))
+                            text = NormalizeMaterialYamlForCompare(text);
                         string stem = Path.GetFileNameWithoutExtension(path);
                         text = System.Text.RegularExpressions.Regex.Replace(
                             text,
@@ -1790,7 +1792,8 @@ namespace KaleidoVR.EditorTools
                         text = GuidReferencePattern.Replace(text, match =>
                         {
                             string guid = match.Groups[1].Value;
-                            if (!guidToPath.TryGetValue(guid, out string referencedPath)) return match.Value;
+                            string referencedPath = ResolveContentGuidPath(guid, guidToPath);
+                            if (string.IsNullOrEmpty(referencedPath)) return match.Value;
                             if (referencedPath.Equals(path, StringComparison.OrdinalIgnoreCase)) return "guid: self";
                             return "guid: " + GetContentToken(referencedPath, guidToPath, tokenCache, visiting, root, depth + 1);
                         });
@@ -1810,6 +1813,264 @@ namespace KaleidoVR.EditorTools
             visiting.Remove(path);
             tokenCache[path] = token;
             return token;
+        }
+
+        private static string ResolveContentGuidPath(string guid, Dictionary<string, string> guidToPath)
+        {
+            if (string.IsNullOrEmpty(guid)) return null;
+            if (guidToPath != null && guidToPath.TryGetValue(guid, out string mapped) && !string.IsNullOrEmpty(mapped))
+                return KaleidoAssetOrganizerHelpers.NormalizeAssetPath(mapped);
+
+            string fromProject = AssetDatabase.GUIDToAssetPath(guid);
+            if (string.IsNullOrEmpty(fromProject) || AssetDatabase.IsValidFolder(fromProject)) return null;
+            return KaleidoAssetOrganizerHelpers.NormalizeAssetPath(fromProject);
+        }
+
+        // Locked Poiyomi YAML swaps in a generated shader and lifts default textures into tags.
+        private static string NormalizeMaterialYamlForCompare(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            string[] raw = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            List<string> lines = new List<string>(raw.Length);
+            Dictionary<string, string> strippedTex = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string[]> strippedScale = new Dictionary<string, string[]>(StringComparer.Ordinal);
+            string originalShaderGuid = null;
+
+            for (int i = 0; i < raw.Length; i++)
+            {
+                string line = raw[i];
+                string trimmed = line.Trim();
+                if (TryParseStrippedTex(trimmed, out string prop, out string guid))
+                {
+                    strippedTex[prop] = guid;
+                    continue;
+                }
+                if (TryParseStrippedScale(trimmed, out prop, out string[] scale))
+                {
+                    strippedScale[prop] = scale;
+                    continue;
+                }
+                if (IsLockBookkeepingTag(trimmed))
+                {
+                    int indent = LeadingSpaces(line);
+                    i++;
+                    while (i < raw.Length)
+                    {
+                        string next = raw[i];
+                        if (next.Trim().Length == 0)
+                        {
+                            i++;
+                            continue;
+                        }
+                        if (LeadingSpaces(next) > indent)
+                        {
+                            i++;
+                            continue;
+                        }
+                        i--;
+                        break;
+                    }
+                    continue;
+                }
+                if (trimmed.StartsWith("OriginalShaderGUID:", StringComparison.Ordinal))
+                {
+                    originalShaderGuid = trimmed.Substring("OriginalShaderGUID:".Length).Trim();
+                }
+                lines.Add(line);
+            }
+
+            if (!string.IsNullOrEmpty(originalShaderGuid))
+                ReplaceMaterialShaderGuid(lines, originalShaderGuid);
+            ZeroShaderOptimizerFlag(lines);
+            MoveLockedKeywords(lines);
+            RestoreStrippedTextures(lines, strippedTex, strippedScale);
+            return string.Join("\n", lines.ToArray());
+        }
+
+        private static bool TryParseStrippedTex(string trimmed, out string prop, out string guid)
+        {
+            prop = null;
+            guid = null;
+            const string prefix = "_stripped_tex_";
+            if (!trimmed.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            int colon = trimmed.IndexOf(':');
+            if (colon <= prefix.Length) return false;
+            prop = trimmed.Substring(prefix.Length, colon - prefix.Length).Trim();
+            guid = trimmed.Substring(colon + 1).Trim().ToLowerInvariant();
+            return prop.Length > 1 && prop[0] == '_' && guid.Length == 32;
+        }
+
+        private static bool TryParseStrippedScale(string trimmed, out string prop, out string[] scale)
+        {
+            prop = null;
+            scale = null;
+            const string prefix = "_stripped_st_";
+            if (!trimmed.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            int colon = trimmed.IndexOf(':');
+            if (colon <= prefix.Length) return false;
+            prop = trimmed.Substring(prefix.Length, colon - prefix.Length).Trim();
+            string[] parts = trimmed.Substring(colon + 1).Trim().Split(',');
+            if (prop.Length < 2 || prop[0] != '_' || parts.Length != 4) return false;
+            for (int i = 0; i < parts.Length; i++) parts[i] = parts[i].Trim();
+            scale = parts;
+            return true;
+        }
+
+        private static bool IsLockBookkeepingTag(string trimmed)
+        {
+            if (trimmed.StartsWith("AllLockedGUIDS:", StringComparison.Ordinal)) return true;
+            if (trimmed.StartsWith("thry_locked_rename_suffix:", StringComparison.Ordinal)) return true;
+            if (trimmed.StartsWith("OriginalKeywords:", StringComparison.Ordinal)) return true;
+            return trimmed.StartsWith("OriginalShader:", StringComparison.Ordinal)
+                && !trimmed.StartsWith("OriginalShaderGUID:", StringComparison.Ordinal);
+        }
+
+        private static int LeadingSpaces(string line)
+        {
+            int count = 0;
+            while (count < line.Length && line[count] == ' ') count++;
+            return count;
+        }
+
+        private static void ReplaceMaterialShaderGuid(List<string> lines, string guid)
+        {
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string line = lines[i];
+                int marker = line.IndexOf("m_Shader:", StringComparison.Ordinal);
+                if (marker < 0) continue;
+                int guidAt = line.IndexOf("guid:", marker, StringComparison.Ordinal);
+                if (guidAt < 0) return;
+                int start = guidAt + "guid:".Length;
+                while (start < line.Length && line[start] == ' ') start++;
+                int end = start;
+                while (end < line.Length && IsHexChar(line[end])) end++;
+                if (end - start != 32) return;
+                lines[i] = line.Substring(0, start) + guid + line.Substring(end);
+                return;
+            }
+        }
+
+        private static bool IsHexChar(char c)
+        {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        }
+
+        private static void ZeroShaderOptimizerFlag(List<string> lines)
+        {
+            for (int i = 0; i < lines.Count; i++)
+            {
+                int at = lines[i].IndexOf("_ShaderOptimizerEnabled:", StringComparison.Ordinal);
+                if (at < 0) continue;
+                int colon = lines[i].IndexOf(':', at);
+                if (colon < 0) continue;
+                lines[i] = lines[i].Substring(0, colon + 1) + " 0";
+                return;
+            }
+        }
+
+        private static void MoveLockedKeywords(List<string> lines)
+        {
+            List<string> rebuilt = new List<string>(lines.Count);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string trimmed = lines[i].Trim();
+                if (trimmed == "m_ValidKeywords: []"
+                    && i + 1 < lines.Count
+                    && lines[i + 1].Trim() == "m_InvalidKeywords:")
+                {
+                    List<string> keywords = new List<string>();
+                    int j = i + 2;
+                    while (j < lines.Count && lines[j].TrimStart().StartsWith("- ", StringComparison.Ordinal))
+                    {
+                        keywords.Add(lines[j]);
+                        j++;
+                    }
+                    keywords.Sort(StringComparer.Ordinal);
+                    string indent = lines[i].Substring(0, lines[i].Length - trimmed.Length);
+                    rebuilt.Add(indent + "m_ValidKeywords:");
+                    rebuilt.AddRange(keywords);
+                    rebuilt.Add(indent + "m_InvalidKeywords: []");
+                    i = j - 1;
+                    continue;
+                }
+                if (trimmed == "m_ValidKeywords:")
+                {
+                    rebuilt.Add(lines[i]);
+                    List<string> keywords = new List<string>();
+                    int j = i + 1;
+                    while (j < lines.Count && lines[j].TrimStart().StartsWith("- ", StringComparison.Ordinal))
+                    {
+                        keywords.Add(lines[j]);
+                        j++;
+                    }
+                    keywords.Sort(StringComparer.Ordinal);
+                    rebuilt.AddRange(keywords);
+                    i = j - 1;
+                    continue;
+                }
+                rebuilt.Add(lines[i]);
+            }
+            lines.Clear();
+            lines.AddRange(rebuilt);
+        }
+
+        private static void RestoreStrippedTextures(
+            List<string> lines,
+            Dictionary<string, string> strippedTex,
+            Dictionary<string, string[]> strippedScale)
+        {
+            if (strippedTex == null || strippedTex.Count == 0) return;
+            List<string> names = new List<string>(strippedTex.Keys);
+            names.Sort(StringComparer.Ordinal);
+            foreach (string name in names)
+            {
+                if (HasMaterialTextureProperty(lines, name)) continue;
+                string[] scale;
+                if (strippedScale == null || !strippedScale.TryGetValue(name, out scale) || scale == null || scale.Length != 4)
+                    scale = new[] { "1", "1", "0", "0" };
+                int insertAt = FindTextureInsertLine(lines, name);
+                if (insertAt < 0) continue;
+                lines.Insert(insertAt, "        m_Offset: {x: " + scale[2] + ", y: " + scale[3] + "}");
+                lines.Insert(insertAt, "        m_Scale: {x: " + scale[0] + ", y: " + scale[1] + "}");
+                lines.Insert(insertAt, "        m_Texture: {fileID: 2800000, guid: " + strippedTex[name] + ", type: 3}");
+                lines.Insert(insertAt, "    - " + name + ":");
+            }
+        }
+
+        private static bool HasMaterialTextureProperty(List<string> lines, string name)
+        {
+            string needle = "- " + name + ":";
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (lines[i].TrimStart().StartsWith(needle, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        private static int FindTextureInsertLine(List<string> lines, string name)
+        {
+            int texStart = -1;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (lines[i].Trim() == "m_TexEnvs:")
+                {
+                    texStart = i;
+                    break;
+                }
+            }
+            if (texStart < 0) return -1;
+
+            for (int i = texStart + 1; i < lines.Count; i++)
+            {
+                string trimmed = lines[i].Trim();
+                if (LeadingSpaces(lines[i]) <= 4 && trimmed.StartsWith("m_", StringComparison.Ordinal)) return i;
+                if (!trimmed.StartsWith("- ", StringComparison.Ordinal) || !trimmed.EndsWith(":", StringComparison.Ordinal))
+                    continue;
+                string prop = trimmed.Substring(2, trimmed.Length - 3);
+                if (string.Compare(prop, name, StringComparison.Ordinal) > 0) return i;
+            }
+            return -1;
         }
 
         private static bool IsYamlAsset(byte[] bytes)
